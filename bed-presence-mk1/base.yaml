@@ -89,8 +89,8 @@ binary_sensor:
     icon: mdi:bunk-bed
     disabled_by_default: true
     # 2026-12-03: also counts someone lying across the middle. Their weight splits
-    # over both strips (measured 62.9 / 63.2 raw, both under the 70.7 per-side
-    # trigger), so neither side fires on its own. bed_occupied_middle_custom adds
+    # over both strips (measured 62.9 / 63.2 raw, both under the 65 per-side
+    # Trigger Pressure), so neither side fires on its own. bed_occupied_middle_custom adds
     # the two raw pressures instead. Left/Right/Both are unchanged.
     lambda: return id(bed_occupied_left_custom).state || id(bed_occupied_right_custom).state || id(bed_occupied_middle_custom).state;
 
