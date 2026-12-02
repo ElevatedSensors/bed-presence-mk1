@@ -40,7 +40,7 @@ binary_sensor:
     device_class: occupancy
     icon: mdi:bunk-bed
     disabled_by_default: true
-    lambda: return id(bed_occupied_left_fast).state || id(bed_occupied_right_fast).state;
+    lambda: return id(bed_occupied_left_fast).state || id(bed_occupied_right_fast).state || id(bed_occupied_middle_custom).state;  # + middle sleeper, see Middle (Custom)
 
   - platform: template
     name: Bed Occupied Both (Normal)
@@ -56,7 +56,7 @@ binary_sensor:
     device_class: occupancy
     icon: mdi:bunk-bed
     disabled_by_default: true
-    lambda: return id(bed_occupied_left_normal).state || id(bed_occupied_right_normal).state;
+    lambda: return id(bed_occupied_left_normal).state || id(bed_occupied_right_normal).state || id(bed_occupied_middle_custom).state;  # + middle sleeper, see Middle (Custom)
 
   - platform: template
     name: Bed Occupied Both (Slow)
@@ -72,7 +72,7 @@ binary_sensor:
     device_class: occupancy
     icon: mdi:bunk-bed
     disabled_by_default: true
-    lambda: return id(bed_occupied_left_slow).state || id(bed_occupied_right_slow).state;
+    lambda: return id(bed_occupied_left_slow).state || id(bed_occupied_right_slow).state || id(bed_occupied_middle_custom).state;  # + middle sleeper, see Middle (Custom)
 
   - platform: template
     name: Bed Occupied Both (Custom)
@@ -88,7 +88,28 @@ binary_sensor:
     device_class: occupancy
     icon: mdi:bunk-bed
     disabled_by_default: true
-    lambda: return id(bed_occupied_left_custom).state || id(bed_occupied_right_custom).state;
+    # 2026-12-03: also counts someone lying across the middle. Their weight splits
+    # over both strips (measured 62.9 / 63.2 raw, both under the 70.7 per-side
+    # trigger), so neither side fires on its own. bed_occupied_middle_custom adds
+    # the two raw pressures instead. Left/Right/Both are unchanged.
+    lambda: return id(bed_occupied_left_custom).state || id(bed_occupied_right_custom).state || id(bed_occupied_middle_custom).state;
+
+  # Someone in bed anywhere, judged on left + right raw pressure together.
+  # OR'd into all four Either sensors (Fast/Normal/Slow/Custom); Left/Right/Both untouched.
+  # Enabled in HA so automations can use it for a one-person-home check.
+  # Measured 02-03/12/2026 (Full Range off): empty bed <= ~30 total, one person on
+  # one side ~100-140, one person across the middle ~126, two people ~150+.
+  # Threshold is the "Middle Total Pressure" number below (default 90).
+  # Uses the larger of each side's occupied/clear delays so it debounces like them.
+  - platform: template
+    name: Bed Occupied Middle (Custom)
+    id: bed_occupied_middle_custom
+    device_class: occupancy
+    icon: mdi:bed-double
+    filters:
+      - delayed_on: !lambda return std::max(id(occupied_delay_left).state, id(occupied_delay_right).state) * 1000;
+      - delayed_off: !lambda return std::max(id(clear_delay_left).state, id(clear_delay_right).state) * 1000;
+    lambda: return (id(bed_sensor_left).state + id(bed_sensor_right).state) > id(val_middle_total).state;
 
   - platform: template
     name: Bed Occupied Both
@@ -130,6 +151,21 @@ switch:
     restore_mode: RESTORE_DEFAULT_OFF
     entity_category: config
     icon: mdi:arrow-expand
+
+number:
+  - platform: template
+    name: Middle Total Pressure
+    id: val_middle_total
+    optimistic: true
+    restore_value: true
+    initial_value: 90
+    min_value: 0
+    max_value: 240
+    step: 1.0
+    mode: box
+    icon: mdi:bed-double
+    unit_of_measurement: '%'
+    entity_category: config
 
 select:
   - platform: template
