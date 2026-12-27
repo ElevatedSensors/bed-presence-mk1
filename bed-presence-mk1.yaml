@@ -60,6 +60,6 @@ packages:
 #   slow_delayed_off: '5s'
 #   reporting_delta: '1.0'
 #   reporting_interval_max: '180s'
-#   motion_window_minutes: '30'
+#   motion_window_minutes: '45'
 #   calibrate_100: '408000'
 #   calibrate_0: '276000'

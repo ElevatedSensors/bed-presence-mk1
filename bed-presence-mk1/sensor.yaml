@@ -51,11 +51,10 @@ substitutions:
   # Motion Check Window
   # When Motion Check is on, the pressure must have moved by more than the Motion Threshold within this many minutes for
   # the bed to count as occupied. Whole minutes only.
-  # Movement is measured on the reported pressure, so a larger `reporting_delta` hides small movements.
-  #     - 15  Clears a static load sooner, but more likely to miss a still sleeper
-  #     - 30  (DEFAULT)
+  #     - 30  Clears a static load sooner, but more likely to miss a still sleeper
+  #     - 45  (DEFAULT)
   #     - 60  Safer for still sleepers, but slower to clear a static load
-  motion_window_minutes: '30'
+  motion_window_minutes: '45'
 
   # Linear Calibration Points
   # Change the linear calibration points for the FSR sensor. These values correspond with the raw pulses per minute from
@@ -143,16 +142,15 @@ sensor:
       - sliding_window_moving_average:
           window_size: ${averaging_window_samples}
           send_every: 1
+      - lambda: |-                                # Motion Check, before small movements are filtered out below
+          const int i = id(swing_bucket_${sensor_id});
+          id(swing_low_${sensor_id})[i] = fminf(id(swing_low_${sensor_id})[i], x);
+          id(swing_high_${sensor_id})[i] = fmaxf(id(swing_high_${sensor_id})[i], x);
+          id(update_swing_${sensor_id})->execute();
+          return x;
       - or:
           - delta: ${reporting_delta}             # only send if sensor changes by `reporting_delta` (eliminate sensor noise)
           - throttle: ${reporting_interval_max}   # but still update every `reporting_interval_max`
-    on_value:
-      then:
-        - lambda: |-  # Widen the current one minute bucket to include this value
-            const int i = id(swing_bucket_${sensor_id});
-            id(swing_low_${sensor_id})[i] = fminf(id(swing_low_${sensor_id})[i], x);
-            id(swing_high_${sensor_id})[i] = fmaxf(id(swing_high_${sensor_id})[i], x);
-        - script.execute: update_swing_${sensor_id}
   - platform: copy
     source_id: bed_sensor_${sensor_id}
     name: Calibrated ${sensor_name} Pressure
@@ -265,15 +263,14 @@ interval:
   - interval: 1min
     then:
       - lambda: |-  # Start the next bucket, replacing the oldest
-          const float pressure = id(bed_sensor_${sensor_id}).state;
-          if (std::isnan(pressure)) return;  // no reading yet
+          if (std::isnan(id(bed_sensor_${sensor_id}).state)) return;  // no reading yet
 
           const int buckets = ${motion_window_minutes} + 1;
           const int i = (id(swing_bucket_${sensor_id}) + 1) % buckets;
           id(swing_bucket_${sensor_id}) = i;
-          // the pressure is only published when it changes, so carry the current value over
-          id(swing_low_${sensor_id})[i] = pressure;
-          id(swing_high_${sensor_id})[i] = pressure;
+          // fminf and fmaxf ignore NAN, so the bucket is empty until the next reading
+          id(swing_low_${sensor_id})[i] = NAN;
+          id(swing_high_${sensor_id})[i] = NAN;
           if (id(swing_minutes_${sensor_id}) < buckets) id(swing_minutes_${sensor_id})++;
       - script.execute: update_swing_${sensor_id}
 
