@@ -48,6 +48,14 @@ substitutions:
   # The max amount of time between sensor reports (even if the value hasn't changed)
   reporting_interval_max: '180s'
 
+  # Motion Check Window
+  # When Motion Check is on, the pressure must have moved by more than the Motion Threshold within this many minutes for
+  # the bed to count as occupied. Whole minutes only.
+  #     - 30  Clears a static load sooner, but more likely to miss a still sleeper
+  #     - 45  (DEFAULT)
+  #     - 60  Safer for still sleepers, but slower to clear a static load
+  motion_window_minutes: '45'
+
   # Linear Calibration Points
   # Change the linear calibration points for the FSR sensor. These values correspond with the raw pulses per minute from
   # the pulse_counter. Only mess with this if you know what you're doing. In standard mode (Full Range = False), the
@@ -66,7 +74,10 @@ binary_sensor:
     filters:
       - delayed_on: ${fast_delayed_on}
       - delayed_off: ${fast_delayed_off}
-    lambda: return id(bed_sensor_${sensor_id}).state > id(val_trigger_${sensor_id}).state;
+    lambda: |-  # Motion Check only applies when its switch is on
+      return id(bed_sensor_${sensor_id}).state > id(val_trigger_${sensor_id}).state &&
+             (!id(motion_check_${sensor_id}).state ||
+              id(pressure_swing_${sensor_id}) > id(val_motion_threshold_${sensor_id}).state);
 
   - platform: template
     name: Bed Occupied ${sensor_name} (Normal)
@@ -77,7 +88,10 @@ binary_sensor:
     filters:
       - delayed_on: ${standard_delayed_on}
       - delayed_off: ${standard_delayed_off}
-    lambda: return id(bed_sensor_${sensor_id}).state > id(val_trigger_${sensor_id}).state;
+    lambda: |-  # Motion Check only applies when its switch is on
+      return id(bed_sensor_${sensor_id}).state > id(val_trigger_${sensor_id}).state &&
+             (!id(motion_check_${sensor_id}).state ||
+              id(pressure_swing_${sensor_id}) > id(val_motion_threshold_${sensor_id}).state);
 
   - platform: template
     id: bed_occupied_${sensor_id}_slow
@@ -88,7 +102,10 @@ binary_sensor:
     filters:
       - delayed_on: ${slow_delayed_on}
       - delayed_off: ${slow_delayed_off}
-    lambda: return id(bed_sensor_${sensor_id}).state > id(val_trigger_${sensor_id}).state;
+    lambda: |-  # Motion Check only applies when its switch is on
+      return id(bed_sensor_${sensor_id}).state > id(val_trigger_${sensor_id}).state &&
+             (!id(motion_check_${sensor_id}).state ||
+              id(pressure_swing_${sensor_id}) > id(val_motion_threshold_${sensor_id}).state);
 
   - platform: template
     name: Bed Occupied ${sensor_name}
@@ -125,6 +142,12 @@ sensor:
       - sliding_window_moving_average:
           window_size: ${averaging_window_samples}
           send_every: 1
+      - lambda: |-                                # Motion Check, before small movements are filtered out below
+          const int i = id(swing_bucket_${sensor_id});
+          id(swing_low_${sensor_id})[i] = fminf(id(swing_low_${sensor_id})[i], x);
+          id(swing_high_${sensor_id})[i] = fmaxf(id(swing_high_${sensor_id})[i], x);
+          id(update_swing_${sensor_id})->execute();
+          return x;
       - or:
           - delta: ${reporting_delta}             # only send if sensor changes by `reporting_delta` (eliminate sensor noise)
           - throttle: ${reporting_interval_max}   # but still update every `reporting_interval_max`
@@ -195,6 +218,61 @@ number:
     icon: mdi:gauge
     unit_of_measurement: '%'
     entity_category: config
+  - platform: template
+    name: ${sensor_name} Motion Threshold
+    id: val_motion_threshold_${sensor_id}
+    optimistic: true
+    restore_value: true
+    initial_value: 2.0
+    min_value: 0
+    max_value: 20
+    step: 0.1
+    mode: box
+    icon: mdi:arrow-expand-vertical
+    unit_of_measurement: '%'
+    entity_category: config
+
+switch:
+  - platform: template
+    name: ${sensor_name} Motion Check
+    id: motion_check_${sensor_id}
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    entity_category: config
+    icon: mdi:motion-sensor
+
+# Motion Check keeps the lowest and highest pressure for each minute of the window. The extra bucket is the minute in
+# progress, so the window always covers at least `motion_window_minutes`.
+globals:
+  - id: swing_low_${sensor_id}
+    type: std::array<float, ${motion_window_minutes} + 1>
+  - id: swing_high_${sensor_id}
+    type: std::array<float, ${motion_window_minutes} + 1>
+  - id: swing_bucket_${sensor_id}
+    type: int
+    initial_value: '0'
+  - id: swing_minutes_${sensor_id}
+    type: int
+    initial_value: '0'
+  # Infinite until a full window has been collected, so a restart falls back to pressure only and can't drop a sleeper
+  - id: pressure_swing_${sensor_id}
+    type: float
+    initial_value: 'INFINITY'
+
+interval:
+  - interval: 1min
+    then:
+      - lambda: |-  # Start the next bucket, replacing the oldest
+          if (std::isnan(id(bed_sensor_${sensor_id}).state)) return;  // no reading yet
+
+          const int buckets = ${motion_window_minutes} + 1;
+          const int i = (id(swing_bucket_${sensor_id}) + 1) % buckets;
+          id(swing_bucket_${sensor_id}) = i;
+          // fminf and fmaxf ignore NAN, so the bucket is empty until the next reading
+          id(swing_low_${sensor_id})[i] = NAN;
+          id(swing_high_${sensor_id})[i] = NAN;
+          if (id(swing_minutes_${sensor_id}) < buckets) id(swing_minutes_${sensor_id})++;
+      - script.execute: update_swing_${sensor_id}
 
 button:
   - platform: template
@@ -238,3 +316,16 @@ script:
           auto call = id(val_trigger_${sensor_id}).make_call();
           call.set_value(trigger_pressure);
           call.perform();
+  - id: update_swing_${sensor_id}
+    then:
+      - lambda: |-  # Set swing to the highest minus the lowest pressure in the window
+          const int buckets = ${motion_window_minutes} + 1;
+          if (id(swing_minutes_${sensor_id}) < buckets) return;  // still collecting the first window
+
+          float low = id(swing_low_${sensor_id})[0];
+          float high = id(swing_high_${sensor_id})[0];
+          for (int i = 1; i < buckets; i++) {
+            low = fminf(low, id(swing_low_${sensor_id})[i]);
+            high = fmaxf(high, id(swing_high_${sensor_id})[i]);
+          }
+          id(pressure_swing_${sensor_id}) = high - low;

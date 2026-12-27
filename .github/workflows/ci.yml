@@ -27,11 +27,15 @@ jobs:
     steps:
       - name: Checkout source code
         uses: actions/checkout@v6
-      - name: Change remote_package branch to current dev branch
+      - name: Change remote_package to the current repository and branch
+        env:
+          # A PR from a fork has its branch on the fork, not on this repository
+          REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
         run: |
           branch=${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}
-          echo "Replacing @main with @${branch} in bed-presence-mk1.yaml"
-          sed -i "s/ref: main/ref: ${branch}/g" ./bed-presence-mk1.yaml
+          echo "Using ${REPO}@${branch} in bed-presence-mk1.yaml"
+          sed -i "s|url: https://github.com/ElevatedSensors/sensor-configs|url: https://github.com/${REPO}|" ./bed-presence-mk1.yaml
+          sed -i "s|ref: main|ref: ${branch}|" ./bed-presence-mk1.yaml
       - name: ESPHome ${{ matrix.esphome-version }}
         uses: esphome/build-action@v7
         id: esphome-build
